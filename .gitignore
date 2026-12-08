@@ -7,3 +7,7 @@ desktop.ini
 seen_jobs.db
 __pycache__/
 *.pyc
+
+# Gmail OAuth クライアント・トークン
+client_secret*.json
+token*.json

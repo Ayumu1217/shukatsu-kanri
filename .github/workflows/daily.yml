@@ -6,10 +6,14 @@ on:
     - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
-      ai_test:
-        description: "サンプル求人1件でAI判定だけテストする（LINE通知なし）"
-        type: boolean
-        default: false
+      mode:
+        description: "実行モード（normal: 通常 / ai-test: サンプル1件でAI判定だけ / gmail-test: Gmailから読めるかだけ）。テストはLINE通知なし"
+        type: choice
+        options:
+          - normal
+          - ai-test
+          - gmail-test
+        default: normal
 
 jobs:
   notify:
@@ -39,10 +43,13 @@ jobs:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AI_TEST: ${{ inputs.ai_test }}
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          MODE: ${{ inputs.mode }}
         run: |
-          if [ "$AI_TEST" = "true" ]; then
-            python notify.py --ai-test
-          else
-            python notify.py
-          fi
+          case "$MODE" in
+            ai-test) python notify.py --ai-test ;;
+            gmail-test) python notify.py --gmail-test ;;
+            *) python notify.py ;;
+          esac

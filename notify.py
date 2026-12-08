@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Indeed RSS / Wantedly を監視し、条件に合う求人を LINE Messaging API で通知する。"""
+"""Indeed 求人アラートメール（Gmail）/ Wantedly を監視し、条件に合う求人を LINE Messaging API で通知する。"""
 
 import os
 import sqlite3
 import sys
-from urllib.parse import urlencode
 
 import anthropic
-import feedparser
 import requests
+
+import indeed_gmail
 
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 DB_PATH = "seen_jobs.db"
@@ -23,12 +23,8 @@ COMPANIES = [
     "SmartNews",
 ]
 
-# AI / ビジネス / インターン × 東京 の3フィード
-RSS_FEEDS = [
-    f"https://jp.indeed.com/rss?{urlencode({'q': 'AI', 'l': '東京'})}",
-    f"https://jp.indeed.com/rss?{urlencode({'q': 'ビジネス', 'l': '東京'})}",
-    f"https://jp.indeed.com/rss?{urlencode({'q': 'インターン', 'l': '東京'})}",
-]
+# Gmail API（読み取り専用）の認証情報を入れる環境変数
+GMAIL_ENV_NAMES = ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
 
 _claude_client: anthropic.Anthropic | None = None
 
@@ -154,52 +150,67 @@ def send_line_push(channel_token: str, user_id: str, message: str) -> None:
     response.raise_for_status()
 
 
-def entry_text(entry: feedparser.FeedParserDict) -> str:
-    parts = [entry.get("title", "")]
-    if entry.get("summary"):
-        parts.append(entry["summary"])
-    return "\n".join(parts)
+def gmail_credentials() -> tuple[str, str, str] | None:
+    """Gmail API の認証情報。1つでも未設定なら None。"""
+    creds = tuple(get_env(name) for name in GMAIL_ENV_NAMES)
+    return creds if all(creds) else None
 
 
-def job_id(entry: feedparser.FeedParserDict) -> str:
-    return entry.get("link") or entry.get("id") or entry.get("title", "")
+def check_indeed_alerts(channel_token: str, user_id: str) -> int:
+    """Gmail に届いた Indeed 求人アラートメールの求人を AI 判定し、LINE 通知する。
 
+    アラート自体がユーザーの検索条件で絞り込まれているため、キーワード判定は行わない。
+    """
+    creds = gmail_credentials()
+    if creds is None:
+        print("警告: Gmail の認証情報が未設定のため Indeed アラートをスキップします", file=sys.stderr)
+        return 0
+    try:
+        jobs = indeed_gmail.fetch_alert_jobs(*creds, query=get_env("GMAIL_QUERY") or indeed_gmail.DEFAULT_QUERY)
+    except (requests.RequestException, RuntimeError) as exc:
+        print(f"警告: Indeed アラートの取得に失敗しました: {exc}", file=sys.stderr)
+        return 0
 
-def process_feeds(channel_token: str, user_id: str) -> int:
     conn = sqlite3.connect(DB_PATH)
     init_db(conn)
     notified = 0
-
-    for feed_url in RSS_FEEDS:
-        feed = feedparser.parse(feed_url)
-        if feed.bozo and not feed.entries:
-            print(f"警告: フィード取得に失敗した可能性があります: {feed_url}", file=sys.stderr)
-
-        for entry in feed.entries:
-            jid = job_id(entry)
-            if not jid or is_seen(conn, jid):
-                continue
-
-            text = entry_text(entry)
-            if not matches(text):
-                continue
-
-            title = entry.get("title", "（タイトルなし）")
-            summary = entry.get("summary", "")
-            if not is_suitable_for_user(title, summary):
-                # 不適切と判定した求人も記録し、翌日以降に再判定しない
-                mark_seen(conn, jid)
-                continue
-
-            link = entry.get("link", "")
-            message = f"【新着求人】\n{title}\n{link}"
-            send_line_push(channel_token, user_id, message)
+    for job in jobs:
+        jid = job.job_id
+        if is_seen(conn, jid):
+            continue
+        if not is_suitable_for_user(job.title, job.snippet):
+            # 不適切と判定した求人も記録し、翌日以降に再判定しない
             mark_seen(conn, jid)
-            notified += 1
-            print(f"通知: {title}")
+            continue
+
+        detail = job.snippet[:80]
+        message = f"【Indeed】\n{job.title}\n{detail}\n{job.url}"
+        send_line_push(channel_token, user_id, message)
+        mark_seen(conn, jid)
+        notified += 1
+        print(f"Indeed通知: {job.title}")
 
     conn.close()
     return notified
+
+
+def run_gmail_test() -> None:
+    """Gmail からアラートを読み、取り出せた求人を表示するだけ（LINE 通知・AI 判定・DB 記録なし）。"""
+    creds = gmail_credentials()
+    if creds is None:
+        print(f"エラー: {', '.join(GMAIL_ENV_NAMES)} のいずれかが未設定です", file=sys.stderr)
+        sys.exit(1)
+    query = get_env("GMAIL_QUERY") or indeed_gmail.DEFAULT_QUERY
+    print(f"検索条件: {query}")
+    try:
+        jobs = indeed_gmail.fetch_alert_jobs(*creds, query=query)
+    except (requests.RequestException, RuntimeError) as exc:
+        print(f"失敗: {exc}", file=sys.stderr)
+        sys.exit(1)
+    print(f"取り出せた求人: {len(jobs)} 件")
+    for job in jobs:
+        print(f"- {job.title}\n  {job.snippet[:100]}\n  ID: {job.job_id}")
+    print("成功: Gmail に接続できました")
 
 
 def project_text(project: dict) -> str:
@@ -305,6 +316,9 @@ def main() -> None:
     if "--ai-test" in sys.argv:
         run_ai_test()
         return
+    if "--gmail-test" in sys.argv:
+        run_gmail_test()
+        return
 
     channel_token = get_env("LINE_CHANNEL_TOKEN")
     user_id = get_env("LINE_USER_ID")
@@ -318,7 +332,7 @@ def main() -> None:
         print("エラー: 環境変数 ANTHROPIC_API_KEY が設定されていません", file=sys.stderr)
         sys.exit(1)
 
-    count_indeed = process_feeds(channel_token, user_id)
+    count_indeed = check_indeed_alerts(channel_token, user_id)
     count_wantedly = check_wantedly(channel_token, user_id)
     print(
         f"完了: Indeed {count_indeed} 件、Wantedly {count_wantedly} 件を通知しました"
