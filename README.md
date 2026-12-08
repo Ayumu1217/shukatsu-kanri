@@ -32,6 +32,30 @@ node 就活管理-proxy.js
 | `就活管理.html` | メインアプリ |
 | `就活管理-proxy.js` | Claude API用ローカルプロキシ（ポート 3456） |
 
+## 求人の自動通知（notify.py）
+
+Indeed（RSS）と Wantedly から求人を取得し、キーワード・企業名で絞り込んだうえで Claude が「自分に合うか」を判定し、LINE に通知します。GitHub Actions（`.github/workflows/daily.yml`）で毎日 9:00（JST）に実行されます。
+
+### 必要な GitHub Secrets
+
+| 名前 | 内容 |
+|------|------|
+| `LINE_CHANNEL_TOKEN` | LINE Messaging API のチャネルアクセストークン |
+| `LINE_USER_ID` | 通知先の LINE ユーザーID |
+| `ANTHROPIC_API_KEY` | Claude API キー（AI判定に使用） |
+
+### 重複通知の防止
+
+通知済み・AIが不適切と判定した求人は `seen_jobs.db` に記録され、次回以降は通知・再判定されません。Actions ではこのファイルをキャッシュで引き継ぎます。
+
+### ローカルで試す
+
+```powershell
+pip install -r requirements.txt
+$env:LINE_CHANNEL_TOKEN = "..."; $env:LINE_USER_ID = "..."; $env:ANTHROPIC_API_KEY = "..."
+python notify.py
+```
+
 ## 注意
 
 - APIキーはソースコードに含めず、ブラウザの設定画面から入力してください

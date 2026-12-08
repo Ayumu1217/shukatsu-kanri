@@ -173,6 +173,8 @@ def process_feeds(channel_token: str, user_id: str) -> int:
             title = entry.get("title", "（タイトルなし）")
             summary = entry.get("summary", "")
             if not is_suitable_for_user(title, summary):
+                # 不適切と判定した求人も記録し、翌日以降に再判定しない
+                mark_seen(conn, jid)
                 continue
 
             link = entry.get("link", "")
@@ -209,9 +211,11 @@ def fetch_wantedly_projects(keyword: str, page: int = 1) -> list[dict]:
 
 
 def check_wantedly(channel_token: str, user_id: str) -> int:
-    """Wantedly の求人をチェックし、マッチするものを毎回 LINE 通知する（既読管理なし）。"""
+    """Wantedly の求人をチェックし、未通知でマッチするものを LINE 通知する。"""
+    conn = sqlite3.connect(DB_PATH)
+    init_db(conn)
     notified = 0
-    notified_ids: set[str] = set()
+    checked_ids: set[str] = set()
 
     for keyword in WANTEDLY_SEARCH_KEYWORDS:
         try:
@@ -222,7 +226,12 @@ def check_wantedly(channel_token: str, user_id: str) -> int:
 
         for project in projects:
             pid = str(project.get("id", ""))
-            if not pid or pid in notified_ids:
+            if not pid or pid in checked_ids:
+                continue
+            checked_ids.add(pid)
+            # Indeed の URL と衝突しないよう接頭辞を付けて既読管理する
+            jid = f"wantedly:{pid}"
+            if is_seen(conn, jid):
                 continue
 
             if not matches(project_text(project)):
@@ -234,16 +243,18 @@ def check_wantedly(channel_token: str, user_id: str) -> int:
                 project.get("description", ""),
             ]))
             if not is_suitable_for_user(title, description):
+                mark_seen(conn, jid)
                 continue
 
-            notified_ids.add(pid)
             company = (project.get("company") or {}).get("name", "")
             link = f"https://www.wantedly.com/projects/{pid}"
             message = f"【Wantedly】\n{company}\n{title}\n{link}"
             send_line_push(channel_token, user_id, message)
+            mark_seen(conn, jid)
             notified += 1
             print(f"Wantedly通知: {title}")
 
+    conn.close()
     return notified
 
 

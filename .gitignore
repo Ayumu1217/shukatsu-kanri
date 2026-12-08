@@ -5,3 +5,5 @@ desktop.ini
 .env
 .env.*
 seen_jobs.db
+__pycache__/
+*.pyc

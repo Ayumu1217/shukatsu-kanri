@@ -20,7 +20,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: seen_jobs.db
-          key: seen-jobs-db-v1
+          # 実行ごとに新しいキーで保存し、直近のキャッシュから復元する
+          # （同じキーのキャッシュは上書きされないため）
+          key: seen-jobs-db-${{ github.run_id }}
+          restore-keys: |
+            seen-jobs-db-
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -29,4 +33,5 @@ jobs:
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python notify.py
