@@ -57,6 +57,15 @@ WANTEDLY_SEARCH_KEYWORDS = ["AI", "ビジネス", "インターン"]
 REQUEST_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 
+def get_env(name: str) -> str:
+    """環境変数を前後の空白（全角スペース・改行を含む）を除いて返す。
+
+    Secrets 登録時に紛れ込んだ空白があると HTTP ヘッダーとして送れず、
+    API 接続が失敗するため。
+    """
+    return os.environ.get(name, "").strip()
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS seen_jobs (job_id TEXT PRIMARY KEY, notified_at TEXT)"
@@ -94,7 +103,7 @@ def matches(text: str) -> bool:
 def _get_claude_client() -> anthropic.Anthropic:
     global _claude_client
     if _claude_client is None:
-        _claude_client = anthropic.Anthropic()
+        _claude_client = anthropic.Anthropic(api_key=get_env("ANTHROPIC_API_KEY"))
     return _claude_client
 
 
@@ -259,15 +268,15 @@ def check_wantedly(channel_token: str, user_id: str) -> int:
 
 
 def main() -> None:
-    channel_token = os.environ.get("LINE_CHANNEL_TOKEN")
-    user_id = os.environ.get("LINE_USER_ID")
+    channel_token = get_env("LINE_CHANNEL_TOKEN")
+    user_id = get_env("LINE_USER_ID")
     if not channel_token:
         print("エラー: 環境変数 LINE_CHANNEL_TOKEN が設定されていません", file=sys.stderr)
         sys.exit(1)
     if not user_id:
         print("エラー: 環境変数 LINE_USER_ID が設定されていません", file=sys.stderr)
         sys.exit(1)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not get_env("ANTHROPIC_API_KEY"):
         print("エラー: 環境変数 ANTHROPIC_API_KEY が設定されていません", file=sys.stderr)
         sys.exit(1)
 
