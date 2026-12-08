@@ -5,6 +5,11 @@ on:
     # UTC 0:00 = JST 9:00
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      ai_test:
+        description: "サンプル求人1件でAI判定だけテストする（LINE通知なし）"
+        type: boolean
+        default: false
 
 jobs:
   notify:
@@ -34,4 +39,10 @@ jobs:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python notify.py
+          AI_TEST: ${{ inputs.ai_test }}
+        run: |
+          if [ "$AI_TEST" = "true" ]; then
+            python notify.py --ai-test
+          else
+            python notify.py
+          fi

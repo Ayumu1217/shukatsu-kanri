@@ -107,25 +107,30 @@ def _get_claude_client() -> anthropic.Anthropic:
     return _claude_client
 
 
+def judge_job(title: str, description: str) -> tuple[bool, str]:
+    """Claude APIで求人を判定し、(適切か, AIの返答全文) を返す。APIエラーはそのまま送出する。"""
+    client = _get_claude_client()
+    content = f"求人タイトル: {title}\n\n求人説明:\n{description[:3000]}"
+    response = client.messages.create(
+        model="claude-opus-4-7",
+        max_tokens=1024,
+        thinking={"type": "adaptive"},
+        output_config={"effort": "low"},
+        system=[{
+            "type": "text",
+            "text": _AI_JUDGE_SYSTEM,
+            "cache_control": {"type": "ephemeral"},
+        }],
+        messages=[{"role": "user", "content": content}],
+    )
+    text = next((b.text for b in response.content if b.type == "text"), "").strip()
+    return text.startswith("適切"), text
+
+
 def is_suitable_for_user(title: str, description: str) -> bool:
     """Claude APIで求人がユーザー（中央大学経済学部2年・AI/ビジネス志望インターン）に適切か判断する。"""
     try:
-        client = _get_claude_client()
-        content = f"求人タイトル: {title}\n\n求人説明:\n{description[:3000]}"
-        response = client.messages.create(
-            model="claude-opus-4-7",
-            max_tokens=1024,
-            thinking={"type": "adaptive"},
-            output_config={"effort": "low"},
-            system=[{
-                "type": "text",
-                "text": _AI_JUDGE_SYSTEM,
-                "cache_control": {"type": "ephemeral"},
-            }],
-            messages=[{"role": "user", "content": content}],
-        )
-        text = next((b.text for b in response.content if b.type == "text"), "")
-        result = text.strip().startswith("適切")
+        result, _ = judge_job(title, description)
         print(f"AI判定: {'✓' if result else '✗'} {title[:40]}")
         return result
     except anthropic.APIError as exc:
@@ -267,7 +272,40 @@ def check_wantedly(channel_token: str, user_id: str) -> int:
     return notified
 
 
+_SAMPLE_JOB_TITLE = "【長期インターン】生成AIを活用した新規事業の企画アシスタント募集（文系歓迎）"
+_SAMPLE_JOB_DESCRIPTION = (
+    "東京のAIスタートアップで、生成AIを使った新規サービスの企画・市場調査・"
+    "競合分析を担当していただきます。大学1〜3年生歓迎、文系出身の先輩も多数在籍。"
+    "週3日・1日5時間から、リモート併用可。"
+)
+
+
+def run_ai_test() -> None:
+    """サンプル求人1件でAI判定だけを行い、APIキーが使えるか確認する（LINE通知・DB記録なし）。"""
+    key = get_env("ANTHROPIC_API_KEY")
+    if not key:
+        print("エラー: 環境変数 ANTHROPIC_API_KEY が設定されていません", file=sys.stderr)
+        sys.exit(1)
+    raw = os.environ.get("ANTHROPIC_API_KEY", "")
+    if raw != key:
+        print("注意: ANTHROPIC_API_KEY の前後に空白が含まれていました（自動で除去しました）")
+
+    print(f"サンプル求人: {_SAMPLE_JOB_TITLE}")
+    try:
+        result, text = judge_job(_SAMPLE_JOB_TITLE, _SAMPLE_JOB_DESCRIPTION)
+    except anthropic.APIError as exc:
+        print(f"失敗: Claude API エラー ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
+    print(f"AI判定: {'✓ 適切' if result else '✗ 不適切'}")
+    print(f"AIの返答:\n{text}")
+    print("成功: APIキーは有効です")
+
+
 def main() -> None:
+    if "--ai-test" in sys.argv:
+        run_ai_test()
+        return
+
     channel_token = get_env("LINE_CHANNEL_TOKEN")
     user_id = get_env("LINE_USER_ID")
     if not channel_token:
