@@ -37,12 +37,18 @@ _AI_JUDGE_SYSTEM = """\
 - 中央大学 経済学部 2年生
 - AI・ビジネス職志望のインターン生
 - 文系バックグラウンド（プログラミングは基礎〜中級程度）
-- AI技術・ビジネス戦略・事業開発・企画・マーケティングに興味あり
+- 特に AI活用・事業開発・企画 に強い関心がある
+- マーケティング職は志望していない
 
-【評価基準】
+【評価基準】（すべて満たすものだけ「適切」）
 1. 大学生（特に文系2年生）がインターンとして参加できるか
-2. AI・ビジネス・企画・事業開発・マーケティングに関連するか
+2. 業務の中心が「AIの活用・AIプロダクト」「事業開発・新規事業」「事業企画・経営企画・サービス企画」のいずれかであるか
 3. 経済学部生でも対応できる職種・業務内容か
+
+【不適切とするもの】
+- 業務の中心がマーケティング寄りのもの（プロモーション、広告運用、SNS運用、インバウンド・海外向けの情報発信、PR・広報、ブランディング、集客、コンテンツ制作など）
+  ※「企画」と書かれていても、実態が販促・広告・SNSの企画であれば不適切
+- 営業中心、エンジニア・デザイナーなどの専門職、事務・軽作業
 
 【返答形式】
 1行目に「適切」または「不適切」とだけ記載し、2行目以降に判断理由を1〜2文で記載してください。\
@@ -283,16 +289,26 @@ def check_wantedly(channel_token: str, user_id: str) -> int:
     return notified
 
 
-_SAMPLE_JOB_TITLE = "【長期インターン】生成AIを活用した新規事業の企画アシスタント募集（文系歓迎）"
-_SAMPLE_JOB_DESCRIPTION = (
-    "東京のAIスタートアップで、生成AIを使った新規サービスの企画・市場調査・"
-    "競合分析を担当していただきます。大学1〜3年生歓迎、文系出身の先輩も多数在籍。"
-    "週3日・1日5時間から、リモート併用可。"
-)
+# AI判定テスト用のサンプル求人: (タイトル, 説明, 期待する判定)
+_SAMPLE_JOBS = [
+    (
+        "【長期インターン】生成AIを活用した新規事業の企画アシスタント募集（文系歓迎）",
+        "東京のAIスタートアップで、生成AIを使った新規サービスの企画・市場調査・"
+        "競合分析を担当していただきます。大学1〜3年生歓迎、文系出身の先輩も多数在籍。"
+        "週3日・1日5時間から、リモート併用可。",
+        True,
+    ),
+    (
+        "グローバルな舞台で様々なプロモーションに携わる！学生インターン募集！",
+        "海外向けSNSアカウントの運用、広告クリエイティブの企画、インフルエンサー施策など"
+        "プロモーション業務全般をお任せします。大学生歓迎、未経験OK。",
+        False,
+    ),
+]
 
 
 def run_ai_test() -> None:
-    """サンプル求人1件でAI判定だけを行い、APIキーが使えるか確認する（LINE通知・DB記録なし）。"""
+    """サンプル求人でAI判定だけを行い、APIキーと判定基準を確認する（LINE通知・DB記録なし）。"""
     key = get_env("ANTHROPIC_API_KEY")
     if not key:
         print("エラー: 環境変数 ANTHROPIC_API_KEY が設定されていません", file=sys.stderr)
@@ -301,15 +317,24 @@ def run_ai_test() -> None:
     if raw != key:
         print("注意: ANTHROPIC_API_KEY の前後に空白が含まれていました（自動で除去しました）")
 
-    print(f"サンプル求人: {_SAMPLE_JOB_TITLE}")
-    try:
-        result, text = judge_job(_SAMPLE_JOB_TITLE, _SAMPLE_JOB_DESCRIPTION)
-    except anthropic.APIError as exc:
-        print(f"失敗: Claude API エラー ({type(exc).__name__}: {exc})", file=sys.stderr)
-        sys.exit(1)
-    print(f"AI判定: {'✓ 適切' if result else '✗ 不適切'}")
-    print(f"AIの返答:\n{text}")
-    print("成功: APIキーは有効です")
+    mismatches = 0
+    for title, description, expected in _SAMPLE_JOBS:
+        print(f"\nサンプル求人: {title}")
+        try:
+            result, text = judge_job(title, description)
+        except anthropic.APIError as exc:
+            print(f"失敗: Claude API エラー ({type(exc).__name__}: {exc})", file=sys.stderr)
+            sys.exit(1)
+        ok = result == expected
+        mismatches += not ok
+        print(f"AI判定: {'✓ 適切' if result else '✗ 不適切'}（期待: {'適切' if expected else '不適切'} → {'一致' if ok else '不一致'}）")
+        print(f"AIの返答:\n{text}")
+
+    print("\n成功: APIキーは有効です")
+    if mismatches:
+        print(f"注意: {mismatches} 件で判定が期待と異なりました。判定基準（_AI_JUDGE_SYSTEM）の見直しが必要かもしれません")
+    else:
+        print("判定基準: すべて期待どおりです")
 
 
 def main() -> None:
