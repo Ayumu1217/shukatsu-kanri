@@ -2,8 +2,10 @@ name: Daily Job Notify
 
 on:
   schedule:
-    # UTC 0:00 = JST 9:00
-    - cron: "0 0 * * *"
+    # UTC 23:23 = JST 8:23
+    # 毎時0分（特に UTC 0:00）は GitHub Actions が混み合い、大幅な遅れや
+    # 実行の取りやめが起きやすいため、半端な分を指定している
+    - cron: "23 23 * * *"
   workflow_dispatch:
     inputs:
       mode:
