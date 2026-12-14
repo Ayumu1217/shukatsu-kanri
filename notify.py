@@ -214,8 +214,14 @@ def run_gmail_test() -> None:
         print(f"失敗: {exc}", file=sys.stderr)
         sys.exit(1)
     print(f"取り出せた求人: {len(jobs)} 件")
+    # どの種類のメールから来た求人か分かるよう、件名ごとにまとめて表示する
+    by_subject: dict[str, list] = {}
     for job in jobs:
-        print(f"- {job.title}\n  {job.snippet[:100]}\n  ID: {job.job_id}")
+        by_subject.setdefault(job.subject or "（件名なし）", []).append(job)
+    for subject, group in by_subject.items():
+        print(f"\n■ メール件名: {subject}（{len(group)} 件）")
+        for job in group:
+            print(f"- {job.title}\n  会社: {job.company or '（不明）'}\n  {job.snippet[:100]}\n  ID: {job.job_id}")
     print("成功: Gmail に接続できました")
 
 

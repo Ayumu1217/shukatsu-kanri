@@ -26,7 +26,8 @@ SNIPPET_LIMIT = 400
 # 求人ではないリンク（フッター・設定など）の文言
 _NON_JOB_TEXTS = (
     "配信停止", "登録解除", "設定", "プライバシー", "利用規約", "ヘルプ",
-    "求人を見る", "すべての求人", "もっと見る", "詳細を見る", "アプリ",
+    "求人を見る", "すべての求人", "すべて表示", "もっと見る", "詳細を見る", "アプリ",
+    "履歴書", "ジョブアラート", "求人情報を見る",
     "unsubscribe", "privacy", "terms", "help", "settings", "view all",
 )
 
@@ -36,6 +37,7 @@ class AlertJob:
     title: str
     url: str
     snippet_parts: list[str] = field(default_factory=list)
+    subject: str = ""  # 取り出し元のメールの件名
 
     @property
     def snippet(self) -> str:
@@ -43,12 +45,22 @@ class AlertJob:
         return re.sub(r"\s+", " ", text).strip()[:SNIPPET_LIMIT]
 
     @property
+    def company(self) -> str:
+        """概要の冒頭「会社名 [評価] - 勤務地 ...」から会社名を取り出す。"""
+        head = self.snippet.split(" - ", 1)[0] if " - " in self.snippet else ""
+        return re.sub(r"\s+\d(\.\d)?$", "", head).strip()  # 末尾の評価（例: 3.3）を除く
+
+    @property
     def job_id(self) -> str:
-        """Indeed の求人キー（jk）があればそれを、なければタイトル＋本文冒頭で識別する。"""
+        """Indeed の求人キー（jk）があればそれを、なければタイトル＋会社名で識別する。
+
+        アラートメールのリンクは転送用 URL で jk を含まないことが多い。
+        概要の文面はメールごとに変わるため、識別には使わない。
+        """
         jk = _find_jk(self.url)
         if jk:
             return f"indeed:{jk}"
-        return f"indeed-mail:{self.title}|{self.snippet[:40]}"
+        return f"indeed-mail:{self.title}|{self.company}"
 
 
 def _find_jk(url: str) -> str:
@@ -199,8 +211,14 @@ def fetch_alert_jobs(
             timeout=30,
         )
         detail.raise_for_status()
-        html = _find_html(detail.json().get("payload", {}))
+        payload = detail.json().get("payload", {})
+        subject = next(
+            (h.get("value", "") for h in payload.get("headers", []) if h.get("name", "").lower() == "subject"),
+            "",
+        )
+        html = _find_html(payload)
         for job in parse_alert_html(html):
+            job.subject = subject
             if job.job_id not in seen:
                 seen.add(job.job_id)
                 jobs.append(job)
