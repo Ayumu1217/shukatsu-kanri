@@ -27,7 +27,7 @@ SNIPPET_LIMIT = 400
 _NON_JOB_TEXTS = (
     "配信停止", "登録解除", "設定", "プライバシー", "利用規約", "ヘルプ",
     "求人を見る", "すべての求人", "すべて表示", "もっと見る", "詳細を見る", "アプリ",
-    "履歴書", "ジョブアラート", "求人情報を見る",
+    "履歴書", "ジョブアラート", "求人情報を見る", "求人を検索",
     "unsubscribe", "privacy", "terms", "help", "settings", "view all",
 )
 
@@ -46,21 +46,53 @@ class AlertJob:
 
     @property
     def company(self) -> str:
-        """概要の冒頭「会社名 [評価] - 勤務地 ...」から会社名を取り出す。"""
-        head = self.snippet.split(" - ", 1)[0] if " - " in self.snippet else ""
+        """概要の冒頭から会社名を取り出す。
+
+        メールの形式は2種類ある:
+          「会社名 [評価] - 勤務地 ...」（区切りの " - " あり）
+          「会社名 [評価] 勤務地 ...」（区切りなし。勤務地の手前までを会社名とする）
+        """
+        snippet = self.snippet
+        if " - " in snippet:
+            head = snippet.split(" - ", 1)[0]
+        else:
+            # 都道府県・在宅などで探し、見つからなければ市区町村で探す
+            # （会社名に「〜市」などが入っていても、都道府県があればそちらを優先する）
+            match = _COMPANY_BEFORE_REGION.match(snippet) or _COMPANY_BEFORE_CITY.match(snippet)
+            head = match.group(1) if match else ""
         return re.sub(r"\s+\d(\.\d)?$", "", head).strip()  # 末尾の評価（例: 3.3）を除く
 
     @property
     def job_id(self) -> str:
-        """Indeed の求人キー（jk）があればそれを、なければタイトル＋会社名で識別する。
+        """タイトル＋会社名で識別する。
 
-        アラートメールのリンクは転送用 URL で jk を含まないことが多い。
-        概要の文面はメールごとに変わるため、識別には使わない。
+        リンク内の求人キー（jk）はメールの形式によって有無が変わり、
+        概要の文面もメールごとに変わるため、どちらも識別には使わない
+        （同じ求人が別の求人として扱われ、重複通知になるのを防ぐ）。
+        会社名が取れないときだけ jk で代用する。
         """
-        jk = _find_jk(self.url)
-        if jk:
-            return f"indeed:{jk}"
-        return f"indeed-mail:{self.title}|{self.company}"
+        company = self.company
+        if not company:
+            jk = _find_jk(self.url)
+            if jk:
+                return f"indeed:{jk}"
+        return f"indeed-mail:{self.title}|{company}"
+
+
+# 区切り " - " のない形式で、勤務地の手前までを会社名として取る。
+# 勤務地は1語として現れる（直後が空白か文末）ものだけを認める。
+# 「株式会社 東京都市開発」のように地名で始まる会社名を勤務地と取り違えないため。
+_RATING = r"(?:\d(?:\.\d)?\s+)?"  # 会社名の後ろの評価（例: 3.3）
+_WORD_END = r"(?=\s|$)"
+_COMPANY_BEFORE_REGION = re.compile(
+    r"^(.+?)\s+" + _RATING
+    + r"(?:北海道|東京都|京都府|大阪府|\S{2,3}県"
+    + r"|(?:フル|完全|一部)?(?:リモート|在宅)(?:勤務|ワーク)?|テレワーク|全国|海外)"
+    + _WORD_END
+)
+_COMPANY_BEFORE_CITY = re.compile(
+    r"^(.+?)\s+" + _RATING + r"\S{1,4}[市区町村郡]" + _WORD_END
+)
 
 
 def _find_jk(url: str) -> str:
@@ -87,6 +119,8 @@ def _is_job_link(href: str, text: str) -> bool:
     if len(text) < 6:
         return False
     lower = text.lower()
+    if lower == "indeed":  # ロゴのリンク
+        return False
     return not any(word in lower for word in _NON_JOB_TEXTS)
 
 
