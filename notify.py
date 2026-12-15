@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Indeed 求人アラートメール（Gmail）/ Wantedly を監視し、条件に合う求人を LINE Messaging API で通知する。"""
+"""Indeed 求人アラートメール（Gmail）を監視し、条件に合う求人を LINE Messaging API で通知する。"""
 
 import os
 import sqlite3
@@ -12,16 +12,6 @@ import indeed_gmail
 
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 DB_PATH = "seen_jobs.db"
-
-KEYWORDS = ["AI", "ビジネス", "企画", "事業開発", "インターン"]
-COMPANIES = [
-    "DeNA",
-    "CyberAgent",
-    "サイバーエージェント",
-    "メルカリ",
-    "Mercari",
-    "SmartNews",
-]
 
 # Gmail API（読み取り専用）の認証情報を入れる環境変数
 GMAIL_ENV_NAMES = ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
@@ -54,11 +44,6 @@ _AI_JUDGE_SYSTEM = """\
 1行目に「適切」または「不適切」とだけ記載し、2行目以降に判断理由を1〜2文で記載してください。\
 """
 
-WANTEDLY_API_URL = "https://www.wantedly.com/api/v1/projects"
-WANTEDLY_SEARCH_KEYWORDS = ["AI", "ビジネス", "インターン"]
-REQUEST_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-
-
 def get_env(name: str) -> str:
     """環境変数を前後の空白（全角スペース・改行を含む）を除いて返す。
 
@@ -88,18 +73,6 @@ def mark_seen(conn: sqlite3.Connection, job_id: str) -> None:
         (job_id,),
     )
     conn.commit()
-
-
-def matches(text: str) -> bool:
-    """キーワードまたは対象企業のいずれかを含むか。"""
-    for keyword in KEYWORDS:
-        if keyword in text:
-            return True
-    lower = text.lower()
-    for company in COMPANIES:
-        if company in text or company.lower() in lower:
-            return True
-    return False
 
 
 def _get_claude_client() -> anthropic.Anthropic:
@@ -225,76 +198,6 @@ def run_gmail_test() -> None:
     print("成功: Gmail に接続できました")
 
 
-def project_text(project: dict) -> str:
-    parts = [
-        project.get("title", ""),
-        project.get("looking_for", ""),
-        project.get("description", ""),
-    ]
-    company = project.get("company") or {}
-    parts.append(company.get("name", ""))
-    return "\n".join(p for p in parts if p)
-
-
-def fetch_wantedly_projects(keyword: str, page: int = 1) -> list[dict]:
-    response = requests.get(
-        WANTEDLY_API_URL,
-        params={"keyword": keyword, "page": page},
-        headers=REQUEST_HEADERS,
-        timeout=30,
-    )
-    response.raise_for_status()
-    return response.json().get("data", [])
-
-
-def check_wantedly(channel_token: str, user_id: str) -> int:
-    """Wantedly の求人をチェックし、未通知でマッチするものを LINE 通知する。"""
-    conn = sqlite3.connect(DB_PATH)
-    init_db(conn)
-    notified = 0
-    checked_ids: set[str] = set()
-
-    for keyword in WANTEDLY_SEARCH_KEYWORDS:
-        try:
-            projects = fetch_wantedly_projects(keyword)
-        except requests.RequestException as exc:
-            print(f"警告: Wantedly 取得失敗 ({keyword}): {exc}", file=sys.stderr)
-            continue
-
-        for project in projects:
-            pid = str(project.get("id", ""))
-            if not pid or pid in checked_ids:
-                continue
-            checked_ids.add(pid)
-            # Indeed の URL と衝突しないよう接頭辞を付けて既読管理する
-            jid = f"wantedly:{pid}"
-            if is_seen(conn, jid):
-                continue
-
-            if not matches(project_text(project)):
-                continue
-
-            title = project.get("title", "（タイトルなし）")
-            description = "\n".join(filter(None, [
-                project.get("looking_for", ""),
-                project.get("description", ""),
-            ]))
-            if not is_suitable_for_user(title, description):
-                mark_seen(conn, jid)
-                continue
-
-            company = (project.get("company") or {}).get("name", "")
-            link = f"https://www.wantedly.com/projects/{pid}"
-            message = f"【Wantedly】\n{company}\n{title}\n{link}"
-            send_line_push(channel_token, user_id, message)
-            mark_seen(conn, jid)
-            notified += 1
-            print(f"Wantedly通知: {title}")
-
-    conn.close()
-    return notified
-
-
 # AI判定テスト用のサンプル求人: (タイトル, 説明, 期待する判定)
 _SAMPLE_JOBS = [
     (
@@ -364,10 +267,7 @@ def main() -> None:
         sys.exit(1)
 
     count_indeed = check_indeed_alerts(channel_token, user_id)
-    count_wantedly = check_wantedly(channel_token, user_id)
-    print(
-        f"完了: Indeed {count_indeed} 件、Wantedly {count_wantedly} 件を通知しました"
-    )
+    print(f"完了: Indeed {count_indeed} 件を通知しました")
 
 
 if __name__ == "__main__":

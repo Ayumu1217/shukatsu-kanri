@@ -34,7 +34,9 @@ node 就活管理-proxy.js
 
 ## 求人の自動通知（notify.py）
 
-Indeed（Gmail に届く求人アラートメール）と Wantedly から求人を取得し、Claude が「自分に合うか」を判定して LINE に通知します（Wantedly はキーワード・企業名でも絞り込みます）。GitHub Actions（`.github/workflows/daily.yml`）で毎日 8:23（JST）ごろに実行されます（GitHub 側の混雑で遅れることがあります）。
+Indeed（Gmail に届く求人アラートメール）から求人を取得し、Claude が「自分に合うか」を判定して LINE に通知します。GitHub Actions（`.github/workflows/daily.yml`）で毎日 8:23（JST）予定で実行されます（GitHub 側の混雑で、夜まで遅れることがあります）。
+
+求人の取得には、規約で許可された方法（公式の通知メールを自分の Gmail で読むなど）だけを使います。Wantedly は公式に公開された API がないため対象外にしています。
 
 ### 必要な GitHub Secrets
 
