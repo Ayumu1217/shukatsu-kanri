@@ -41,6 +41,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run notify script
+        id: notify
         env:
           LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
@@ -55,3 +56,37 @@ jobs:
             gmail-test) python notify.py --gmail-test ;;
             *) python notify.py ;;
           esac
+
+      # notify.py が起動する前に失敗した（依存のインストール失敗など）、または
+      # notify.py が失敗を LINE に送れずに落ちたときの知らせ。
+      # システムの python3 と標準ライブラリだけで送る。テストモードでは送らない。
+      - name: Notify failure to LINE
+        if: >-
+          failure()
+          && steps.notify.outputs.failure_notified != 'true'
+          && inputs.mode != 'ai-test'
+          && inputs.mode != 'gmail-test'
+        env:
+          LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = {
+              "to": os.environ["LINE_USER_ID"].strip(),
+              "messages": [{
+                  "type": "text",
+                  "text": "【求人通知】実行に失敗しました\nGitHub Actions のログを確認してください。\n" + os.environ["RUN_URL"],
+              }],
+          }
+          req = urllib.request.Request(
+              "https://api.line.me/v2/bot/message/push",
+              data=json.dumps(body).encode(),
+              headers={
+                  "Authorization": "Bearer " + os.environ["LINE_CHANNEL_TOKEN"].strip(),
+                  "Content-Type": "application/json",
+              },
+          )
+          urllib.request.urlopen(req, timeout=30)
+          PY

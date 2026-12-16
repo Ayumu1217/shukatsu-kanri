@@ -11,6 +11,7 @@
 | `indeed_gmail.py` | Gmail API で Indeed の求人アラートメールを読み、求人（タイトル・URL・会社名・抜粋）を取り出す |
 | `gmail_auth.py` | Gmail のリフレッシュトークンを1回だけ取得する補助スクリプト（ループバック + PKCE）。ユーザー本人が手元で実行する |
 | `tests/test_indeed_gmail.py` | 会社名の切り出し・ID・非求人リンク除外のテスト |
+| `tests/test_notify.py` | 0件・失敗時の LINE 通知と集計のテスト（ネットワークなし） |
 | `.github/workflows/daily.yml` | GitHub Actions の定期実行・手動実行 |
 | `PRIVACY.md` | OAuth 同意画面に載せるプライバシーポリシー |
 
@@ -26,7 +27,12 @@
    - 不適切: マーケ寄り（プロモーション・広告運用・SNS運用・PR・広報・集客など）、中身が販促の「企画」、営業中心、エンジニア・デザイナー、事務・作業系。
    - キーワードによる事前の絞り込みはしない。API エラーのときは通知する側に倒す。
 3. 適切な求人は LINE Messaging API で通知する。判定結果にかかわらず、見た求人は `seen_jobs.db`（SQLite）に記録し、同じ求人を二度通知・判定しない。
-4. `seen_jobs.db` は `actions/cache` で実行間に引き継ぐ（キーは `run_id` ごと、`restore-keys` で前回分を復元）。
+4. 0件の日・失敗した日も LINE で知らせる（通常の実行だけ。テストモードでは送らない）。
+   - 0件の日: 「メールが届いていない / すべて確認済み / 条件に合うものなし」のどれかと件数を送る。
+   - AI 判定で API エラーが出た日: 件数を添えて注意を送る（該当の求人は通知済み）。
+   - 失敗した日: Gmail の認証情報がない・取得失敗・LINE 送信失敗・想定外の例外で、理由を送って終了コード 1。送れたら `GITHUB_OUTPUT` に `failure_notified=true` を書く。
+   - `notify.py` が起動前に落ちた・失敗を送れなかったときは、ワークフロー最後の「Notify failure to LINE」ステップがシステムの python3（標準ライブラリのみ）で送る。
+5. `seen_jobs.db` は `actions/cache` で実行間に引き継ぐ（キーは `run_id` ごと、`restore-keys` で前回分を復元）。
 
 ## 実行
 
@@ -35,7 +41,7 @@
   - `normal`: 通常の実行（LINE に通知される）
   - `ai-test`: サンプル2件（AI 新規事業企画 → 適切、プロモーション・SNS → 不適切）で AI 判定だけ確かめる
   - `gmail-test`: Gmail から取れた求人をメールの件名ごとに表示するだけ（LINE 通知も DB 書き込みもしない）
-- ローカル: `python notify.py`（`--ai-test` / `--gmail-test`）、テストは `python -m unittest discover tests`。
+- ローカル: `python notify.py`（`--ai-test` / `--gmail-test`）、テストは `python -m unittest discover tests`（`requirements.txt` の `anthropic` が必要）。
 - 必要な Secrets: `LINE_CHANNEL_TOKEN`, `LINE_USER_ID`, `ANTHROPIC_API_KEY`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`。環境変数は前後の空白（全角を含む）を取り除いて読む。
 
 ## 守ること
@@ -56,6 +62,7 @@
 - Gmail の OAuth アプリは「本番環境」に公開済み（テストのままだとリフレッシュトークンが7日で切れる）。そのために `PRIVACY.md` を追加。
 - 実際のメールに合わせて取り出しを修正（HTML パートを優先、フッターのリンクを除外）。
 - Wantedly は非公式 API だったので取得処理ごと削除。規約に沿った代わりの方法は見つからなかった。
+- 0件の日・失敗した日に LINE で知らせるようにした（以前は Gmail の取得失敗も警告だけで 0 件扱いになり、気づけなかった）。
 - メールの形式によって同じ求人の ID が変わり重複通知された → ID を「タイトル|会社名」に統一し、いろいろな勤務地の書き方から会社名を切り出せるようにした（テスト26件）。
 
 ## 残っている課題・確認待ち
@@ -64,4 +71,5 @@
 - 既知の制限: 勤務地が市区町村から始まり、会社名の中に「〜市」「〜区」が入っていると会社名が途中で切れる（例: 「株式会社 未来都市 横浜市 西区」→「株式会社」）。テストに既知の制限として記録してある。
 - 中途向けの求人がまとめて届いたのは、スペースなしで登録されたアラート「AI企画事業インターンリモート」が原因とみられる。まだ有効かどうか、ユーザーの確認待ち。
 - 定期実行の遅れ（10〜13時間）はそのまま。
+- 0件・失敗時の LINE 通知は、本番の実行でまだ確かめていない。
 - 任意: GitHub の「Keep my email addresses private」「Block command line pushes that expose my email」をオンにする。`ANTHROPIC_API_KEY` を空白なしで登録し直す。

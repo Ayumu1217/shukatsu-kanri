@@ -4,6 +4,7 @@
 import os
 import sqlite3
 import sys
+from dataclasses import dataclass
 
 import anthropic
 import requests
@@ -17,6 +18,20 @@ DB_PATH = "seen_jobs.db"
 GMAIL_ENV_NAMES = ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
 
 _claude_client: anthropic.Anthropic | None = None
+
+
+class NotifyError(Exception):
+    """通常の実行を続けられない失敗。LINE で失敗を知らせる。"""
+
+
+@dataclass
+class RunResult:
+    """1回の実行の集計。0件の日の LINE 通知に使う。"""
+
+    fetched: int = 0      # メールから取り出せた求人
+    judged: int = 0       # まだ見ていなかったので AI 判定した求人
+    notified: int = 0     # LINE で通知した求人
+    api_errors: int = 0   # AI 判定が API エラーになった求人（通知する側に倒している）
 
 # システムプロンプト（毎回同じなのでプロンプトキャッシュを活用）
 _AI_JUDGE_SYSTEM = """\
@@ -102,15 +117,18 @@ def judge_job(title: str, description: str) -> tuple[bool, str]:
     return text.startswith("適切"), text
 
 
-def is_suitable_for_user(title: str, description: str) -> bool:
-    """Claude APIで求人がユーザー（中央大学経済学部2年・AI/ビジネス志望インターン）に適切か判断する。"""
+def is_suitable_for_user(title: str, description: str) -> tuple[bool, bool]:
+    """Claude APIで求人がユーザー（中央大学経済学部2年・AI/ビジネス志望インターン）に適切か判断する。
+
+    (適切か, API エラーだったか) を返す。API 障害時は取りこぼさないよう適切として扱う。
+    """
     try:
         result, _ = judge_job(title, description)
         print(f"AI判定: {'✓' if result else '✗'} {title[:40]}")
-        return result
+        return result, False
     except anthropic.APIError as exc:
         print(f"警告: Claude API エラー ({exc})", file=sys.stderr)
-        return True  # API障害時はキーワードマッチ済みとして通知する
+        return True, True
 
 
 def send_line_push(channel_token: str, user_id: str, message: str) -> None:
@@ -135,42 +153,110 @@ def gmail_credentials() -> tuple[str, str, str] | None:
     return creds if all(creds) else None
 
 
-def check_indeed_alerts(channel_token: str, user_id: str) -> int:
+def check_indeed_alerts(channel_token: str, user_id: str) -> RunResult:
     """Gmail に届いた Indeed 求人アラートメールの求人を AI 判定し、LINE 通知する。
 
     アラート自体がユーザーの検索条件で絞り込まれているため、キーワード判定は行わない。
+    Gmail の認証情報がない・取得に失敗したときは NotifyError を送出する。
     """
     creds = gmail_credentials()
     if creds is None:
-        print("警告: Gmail の認証情報が未設定のため Indeed アラートをスキップします", file=sys.stderr)
-        return 0
+        raise NotifyError(f"Gmail の認証情報（{', '.join(GMAIL_ENV_NAMES)}）が未設定です")
     try:
         jobs = indeed_gmail.fetch_alert_jobs(*creds, query=get_env("GMAIL_QUERY") or indeed_gmail.DEFAULT_QUERY)
     except (requests.RequestException, RuntimeError) as exc:
-        print(f"警告: Indeed アラートの取得に失敗しました: {exc}", file=sys.stderr)
-        return 0
+        raise NotifyError(f"Indeed アラートメールの取得に失敗しました: {exc}") from exc
 
+    result = RunResult(fetched=len(jobs))
     conn = sqlite3.connect(DB_PATH)
-    init_db(conn)
-    notified = 0
-    for job in jobs:
-        jid = job.job_id
-        if is_seen(conn, jid):
-            continue
-        if not is_suitable_for_user(job.title, job.snippet):
-            # 不適切と判定した求人も記録し、翌日以降に再判定しない
+    try:
+        init_db(conn)
+        for job in jobs:
+            jid = job.job_id
+            if is_seen(conn, jid):
+                continue
+            result.judged += 1
+            suitable, api_error = is_suitable_for_user(job.title, job.snippet)
+            result.api_errors += api_error
+            if not suitable:
+                # 不適切と判定した求人も記録し、翌日以降に再判定しない
+                mark_seen(conn, jid)
+                continue
+
+            detail = job.snippet[:80]
+            message = f"【Indeed】\n{job.title}\n{detail}\n{job.url}"
+            try:
+                send_line_push(channel_token, user_id, message)
+            except requests.RequestException as exc:
+                raise NotifyError(f"LINE への送信に失敗しました: {exc}") from exc
             mark_seen(conn, jid)
-            continue
+            result.notified += 1
+            print(f"Indeed通知: {job.title}")
+    finally:
+        conn.close()
+    return result
 
-        detail = job.snippet[:80]
-        message = f"【Indeed】\n{job.title}\n{detail}\n{job.url}"
-        send_line_push(channel_token, user_id, message)
-        mark_seen(conn, jid)
-        notified += 1
-        print(f"Indeed通知: {job.title}")
 
-    conn.close()
-    return notified
+def summary_message(result: RunResult) -> str | None:
+    """0件の日・AI 判定でエラーが出た日に LINE へ送るまとめ。送る必要がなければ None。"""
+    counts = f"メールの求人 {result.fetched} 件 / 新しく判定 {result.judged} 件"
+    if result.api_errors:
+        return (
+            "【求人通知】注意\n"
+            f"AI 判定で {result.api_errors} 件エラーが出ました。"
+            "取りこぼさないよう、該当の求人は通知しています。\n"
+            f"（{counts} / 通知 {result.notified} 件）"
+        )
+    if result.notified == 0:
+        if result.fetched == 0:
+            detail = "Indeed のアラートメールが届いていませんでした。"
+        elif result.judged == 0:
+            detail = "届いた求人はすべて確認済みのものでした。"
+        else:
+            detail = "新しい求人はありましたが、条件に合うものはありませんでした。"
+        return f"【求人通知】今日は 0 件でした\n{detail}\n（{counts}）"
+    return None
+
+
+def failure_message(error: Exception) -> str:
+    text = str(error)[:300]
+    return (
+        "【求人通知】実行に失敗しました\n"
+        f"{text}\n"
+        "GitHub Actions のログを確認してください。"
+    )
+
+
+def _mark_failure_notified() -> None:
+    """失敗を LINE で知らせ済みだとワークフローに伝える（二重に知らせないため）。"""
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as f:
+            f.write("failure_notified=true\n")
+
+
+def run_notify(channel_token: str, user_id: str) -> int:
+    """通常の実行。0件の日と失敗した日も LINE で知らせる。終了コードを返す。"""
+    try:
+        result = check_indeed_alerts(channel_token, user_id)
+    except Exception as exc:  # noqa: BLE001 失敗の種類によらず LINE で知らせたい
+        print(f"エラー: {type(exc).__name__}: {exc}", file=sys.stderr)
+        try:
+            send_line_push(channel_token, user_id, failure_message(exc))
+            _mark_failure_notified()
+        except requests.RequestException as line_exc:
+            print(f"エラー: 失敗の通知も LINE に送れませんでした: {line_exc}", file=sys.stderr)
+        return 1
+
+    print(f"完了: Indeed {result.notified} 件を通知しました（{result}）")
+    message = summary_message(result)
+    if message:
+        try:
+            send_line_push(channel_token, user_id, message)
+        except requests.RequestException as exc:
+            print(f"エラー: まとめを LINE に送れませんでした: {exc}", file=sys.stderr)
+            return 1
+    return 0
 
 
 def run_gmail_test() -> None:
@@ -266,8 +352,7 @@ def main() -> None:
         print("エラー: 環境変数 ANTHROPIC_API_KEY が設定されていません", file=sys.stderr)
         sys.exit(1)
 
-    count_indeed = check_indeed_alerts(channel_token, user_id)
-    print(f"完了: Indeed {count_indeed} 件を通知しました")
+    sys.exit(run_notify(channel_token, user_id))
 
 
 if __name__ == "__main__":
