@@ -13,7 +13,9 @@
 | `tests/test_indeed_gmail.py` | 会社名の切り出し・ID・非求人リンク除外のテスト |
 | `tests/test_notify.py` | 0件・失敗時の LINE 通知と集計のテスト（ネットワークなし） |
 | `.github/workflows/daily.yml` | GitHub Actions の定期実行・手動実行 |
-| `PRIVACY.md` | OAuth 同意画面に載せるプライバシーポリシー |
+| `PRIVACY.md` | OAuth 同意画面に載せるプライバシーポリシー（締切リマインダーの分も含む） |
+
+就活メールの締切・開催日リマインダーは、別の private リポジトリ `shukatsu-deadlines` にある（企業とのやり取りを扱うため非公開）。Gmail アカウント・OAuth クライアント・LINE ボット・Secrets の値は共通で、`gmail_auth.py` と `PRIVACY.md` はこちらのものを使う。
 
 ## 通知の仕組み
 
