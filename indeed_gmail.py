@@ -41,8 +41,12 @@ class AlertJob:
 
     @property
     def snippet(self) -> str:
-        text = " ".join(self.snippet_parts)
-        return re.sub(r"\s+", " ", text).strip()[:SNIPPET_LIMIT]
+        text = re.sub(r"\s+", " ", " ".join(self.snippet_parts)).strip()
+        # メール最後の求人は次の求人リンクがないため、フッターの文言まで続いてしまう
+        match = _FOOTER.search(text)
+        if match:
+            text = text[:match.start()].rstrip()
+        return text[:SNIPPET_LIMIT]
 
     @property
     def company(self) -> str:
@@ -53,9 +57,10 @@ class AlertJob:
           「会社名 [評価] 勤務地 ...」（区切りなし。勤務地の手前までを会社名とする）
         """
         snippet = self.snippet
-        if " - " in snippet:
-            head = snippet.split(" - ", 1)[0]
-        else:
+        head = snippet.split(" - ", 1)[0] if " - " in snippet else ""
+        # " - " の手前に都道府県などの勤務地があれば、それは会社名の直後の区切りではない
+        # （フッターなど抜粋の後ろのほうにある " - "）ので、勤務地で切り出す
+        if not head or _COMPANY_BEFORE_REGION.match(head):
             # 都道府県・在宅などで探し、見つからなければ市区町村で探す
             # （会社名に「〜市」などが入っていても、都道府県があればそちらを優先する）
             match = _COMPANY_BEFORE_REGION.match(snippet) or _COMPANY_BEFORE_CITY.match(snippet)
@@ -93,6 +98,9 @@ _COMPANY_BEFORE_REGION = re.compile(
 _COMPANY_BEFORE_CITY = re.compile(
     r"^(.+?)\s+" + _RATING + r"\S{1,4}[市区町村郡]" + _WORD_END
 )
+
+# アラートメールのフッターの書き出し（ここから後ろは求人の抜粋に含めない）
+_FOOTER = re.compile(r"求人情報を見る\s*[:：]|このメールは他人と共有しないでください")
 
 
 def _find_jk(url: str) -> str:

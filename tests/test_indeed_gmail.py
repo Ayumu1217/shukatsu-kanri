@@ -48,6 +48,8 @@ COMPANY_CASES = [
     ("株式会社 Infodeliver 2.3 - 東京都 品川区", "株式会社 Infodeliver"),
     ("幽霊株式会社 - 大阪府 大阪市", "幽霊株式会社"),
     ("株式会社テスト - 在宅", "株式会社テスト"),
+    # 抜粋の後ろのほうに " - " がある（会社名の直後の区切りではない）
+    ("株式会社テスト 東京都 港区 時給 1,500円 - 未経験歓迎", "株式会社テスト"),
     # 勤務地が見つからない → 空（jk かタイトルで識別する）
     ("株式会社テスト 時給 1,500円", ""),
 ]
@@ -75,6 +77,32 @@ class JobIdTest(unittest.TestCase):
             "<div>幽霊株式会社 東京都 千代田区 この求人にカンタン応募</div>"
         )
         self.assertEqual(old[0].job_id, new[0].job_id)
+
+    def test_last_job_in_mail_does_not_take_footer(self) -> None:
+        # メール最後の求人は次の求人リンクがないので、フッターの文言まで抜粋に続いてしまう。
+        # フッターの " - " を会社名の区切りと取り違え、勤務地・給与まで会社名に入っていた。
+        footer = (
+            "求人情報を見る: - このメールは他人と共有しないでください "
+            "このメールには、あなたのためにカスタマイズされたリンクが含まれています"
+        )
+        jobs = parse_alert_html(
+            '<a href="https://cts.indeed.com/v3/a">人事・採用担当【学生インターン】</a>'
+            "<div>株式会社テスト 東京都 千代田区 月給 30万円 この求人にカンタン応募 3 日前</div>"
+            '<a href="https://cts.indeed.com/v3/b">【採用/マネージャー候補】採用人事</a>'
+            "<div>株式会社D4cプレミアム 東京都 港区 月給 375,240円 以上 この求人にカンタン応募 34 日前</div>"
+            f"<p>{footer}</p>"
+        )
+        self.assertEqual([j.company for j in jobs], ["株式会社テスト", "株式会社D4cプレミアム"])
+        self.assertNotIn("このメール", jobs[1].snippet)
+        self.assertTrue(jobs[1].snippet.endswith("34 日前"))
+
+        # 同じ求人がメールの途中にあるとき（フッターなし）と同じ ID になる
+        middle = parse_alert_html(
+            '<a href="https://cts.indeed.com/v3/c">【採用/マネージャー候補】採用人事</a>'
+            "<div>株式会社D4cプレミアム 東京都 港区 月給 375,240円 以上 この求人にカンタン応募 33 日前</div>"
+            '<a href="https://cts.indeed.com/v3/d">営業アシスタント【学生インターン】</a><div>株式会社別 大阪府</div>'
+        )
+        self.assertEqual(jobs[1].job_id, middle[0].job_id)
 
     def test_non_job_links_are_skipped(self) -> None:
         jobs = parse_alert_html(
